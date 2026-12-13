@@ -104,15 +104,26 @@ Invalid queries/cursors raise `invalid_query`; unknown scoped identities raise
 `not_found`. No mutable balance cache or cross-request snapshot is introduced.
 
 Effective dates govern financial queries. Recording timestamps describe insertion
-only, so later backdated entries can change earlier as-of answers. Linked command
-wrappers remain the next phase, with provenance storage/read support delivered here.
+only, so later backdated entries can change earlier as-of answers.
+
+Opening, adjustment and full-reversal methods delegate to the same validated
+private claim/write path as ordinary posting, adding kind and original-link to
+canonical replay equality without changing pure DTO/result signatures. Openings
+require an explicit source reference; multiple batches are allowed. Adjustments
+accept caller-chosen balanced lines, while reversal reconstructs exact Decimal
+amounts from normalized integer lines and swaps sides without changing order.
+All originals remain immutable and links stay in the same book. Self/missing/
+foreign links fail before writes. The partial unique reversal index resolves
+concurrent distinct reversal IDs; only its exact named uniqueness error maps to
+`already_reversed`, leaving PostgreSQL aborted for caller outer rollback. Same-ID
+retries replay. Other database errors/cancellation propagate unchanged.
 
 ## Ownership and delivery
 
 Clients own their financial policy, identifiers and persistence transactions.
 Successful posting writes remain uncommitted until the caller settles the shared
 transaction. The current read API supplies scoped balances and ledger pages.
-Opening and correction command wrappers remain the next phase. The library has no
+Opening and correction commands create new linked postings. The library has no
 stored balance cache or business authorization.
 
 Focused tests cover frozen DTOs, complete validation, stable error codes, exact
@@ -152,7 +163,14 @@ hash-checked optional dependencies and a non-editable wheel in a fresh environme
 application revisions, runs offline v1 helper SQL and real populated
 v1-to-v2 upgrade/post/replay/read/downgrade against the owned test database. This
 proves unknown legacy timestamps and new insertion metadata from installed code.
-Ledger tests cover tied-date paging, filter-bound cursors, large exact totals,
+The installed `examples/linked_ledger.py` receives the caller connection and
+exercises opening 100, receipt 40, balance 140, later reversal 40 and balance 100,
+including original immutability, same-ID replay and bounded pages. Installed
+smoke also proves guarded provenance downgrade refusal before explicit cleanup
+of its owned disposable test rows. Runtime code exposes no delete operation.
+Real independent-connection reversal tests cover same-ID replay, distinct-ID
+uniqueness, winner rollback and aborted-transaction handling. Ledger tests cover
+tied-date paging, filter-bound cursors, large exact totals,
 the maximum bounded page, migration provenance checks and guarded downgrade.
 The GitHub PR/main
 workflow runs separate pure and PostgreSQL16 validation jobs with pinned tooling,

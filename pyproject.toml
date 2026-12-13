@@ -8,6 +8,7 @@ packages = [{include = "contador"}]
 include = [
     {path = "examples/contador_schema_v1.py", format = ["wheel", "sdist"]},
     {path = "examples/contador_schema_v2.py", format = ["wheel", "sdist"]},
+    {path = "examples/linked_ledger.py", format = ["wheel", "sdist"]},
 ]
 
 [tool.poetry.dependencies]

@@ -2,10 +2,12 @@
 
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import case, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from contador.bookkeeping import (
@@ -13,6 +15,7 @@ from contador.bookkeeping import (
     Book,
     BookkeepingError,
     PostingDraft,
+    PostingLine,
     ValidatedLine,
     ValidatedPosting,
     validate_posting,
@@ -24,8 +27,10 @@ from contador.persistence.ledger import (
     LedgerCursor,
     LedgerEntry,
     LedgerPage,
+    PostingKind,
     StoredPosting,
 )
+from contador.persistence.migrations.v2 import REVERSAL_INDEX
 
 _MAX_MINOR = 10**38 - 1
 
@@ -178,6 +183,74 @@ class SqlAlchemyBookkeeper:
         return registered
 
     async def post(self, draft: PostingDraft) -> PostingResult:
+        """Write or replay standard instructions in the caller's transaction."""
+        return await self._post(draft, kind="standard")
+
+    async def post_opening(self, draft: PostingDraft) -> PostingResult:
+        """Write a caller-identified opening with an explicit source/batch reference."""
+        return await self._post(draft, kind="opening")
+
+    async def post_adjustment(
+        self, original_posting_id: UUID, draft: PostingDraft
+    ) -> PostingResult:
+        """Add caller-chosen balanced instructions linked to an existing posting."""
+        return await self._post(draft, kind="adjustment", related=original_posting_id)
+
+    async def reverse(
+        self,
+        book_id: UUID,
+        original_posting_id: UUID,
+        *,
+        posting_id: UUID,
+        effective_date: date,
+        description: str,
+        reference: str | None = None
+    ) -> PostingResult:
+        """Add exact opposite lines with caller-selected identity, date and reason."""
+        await self._require_transaction()
+        if not isinstance(book_id, UUID):
+            raise BookkeepingError("invalid_book", "Book identity must be a UUID.")
+        if (
+            not isinstance(original_posting_id, UUID)
+            or original_posting_id == posting_id
+        ):
+            raise PersistenceError(
+                "invalid_link", "Original must be another same-book posting."
+            )
+        book = await self._load_book(book_id)
+        original = await self._linked_original(book, original_posting_id)
+        lines = tuple(
+            PostingLine(
+                line.account_id,
+                "credit" if line.side == "debit" else "debit",
+                Decimal(
+                    (
+                        0,
+                        tuple(int(digit) for digit in str(line.amount_minor)),
+                        -book.minor_unit_exponent,
+                    )
+                ),
+            )
+            for line in original.posting.lines
+        )
+        draft = PostingDraft(
+            posting_id, book_id, effective_date, description, lines, reference
+        )
+        return await self._post(draft, kind="reversal", related=original_posting_id)
+
+    async def _linked_original(self, book: Book, posting_id: UUID) -> StoredPosting:
+        try:
+            return await self._read_posting(book, posting_id)
+        except PersistenceError as error:
+            if error.code == "not_found":
+                raise PersistenceError(
+                    "invalid_link", "Original is not registered in this book."
+                ) from None
+            raise
+
+    async def _post(
+        self, draft: PostingDraft, *, kind: PostingKind, related: UUID | None = None
+    ) -> PostingResult:
         """Validate, claim and write one complete journal or compare canonical replay.
 
         The native unique claim waits for conflicting uncommitted callers. A
@@ -188,18 +261,19 @@ class SqlAlchemyBookkeeper:
         if not isinstance(draft, PostingDraft):
             raise BookkeepingError("invalid_posting", "Expected a PostingDraft.")
         PostingDraft.__post_init__(draft)
-        row = (
-            (
-                await self._connection.execute(
-                    select(schema.books).where(schema.books.c.book_id == draft.book_id)
-                )
+        if kind == "opening" and (not draft.reference or not draft.reference.strip()):
+            raise BookkeepingError(
+                "invalid_posting", "Opening requires a nonblank source reference."
             )
-            .mappings()
-            .one_or_none()
-        )
-        if row is None:
-            raise PersistenceError("not_found", "Book is not registered.")
-        book = Book(**row)
+        if kind in ("adjustment", "reversal") and (
+            not isinstance(related, UUID) or related == draft.posting_id
+        ):
+            raise PersistenceError(
+                "invalid_link", "Original must be another same-book posting."
+            )
+        book = await self._load_book(draft.book_id)
+        if related is not None:
+            await self._linked_original(book, related)
         rows = (
             await self._connection.execute(
                 select(schema.accounts).where(schema.accounts.c.book_id == book.book_id)
@@ -215,27 +289,42 @@ class SqlAlchemyBookkeeper:
             raise PersistenceError(
                 "storage_limit", "Journal exceeds 38 integer digits."
             )
-        claimed = (
-            await self._connection.execute(
-                insert(schema.postings)
-                .values(
-                    book_id=posting.book_id,
-                    posting_id=posting.posting_id,
-                    effective_date=posting.effective_date,
-                    description=posting.description,
-                    reference=posting.reference,
-                    debit_total_minor=posting.debit_total_minor,
-                    credit_total_minor=posting.credit_total_minor,
-                )
-                .on_conflict_do_nothing(
-                    index_elements=[
-                        schema.postings.c.book_id,
-                        schema.postings.c.posting_id,
-                    ]
-                )
-                .returning(schema.postings.c.posting_id)
+        claim = (
+            insert(schema.postings)
+            .values(
+                book_id=posting.book_id,
+                posting_id=posting.posting_id,
+                effective_date=posting.effective_date,
+                description=posting.description,
+                reference=posting.reference,
+                debit_total_minor=posting.debit_total_minor,
+                credit_total_minor=posting.credit_total_minor,
+                kind=kind,
+                related_posting_id=related,
             )
-        ).scalar_one_or_none()
+            .on_conflict_do_nothing(
+                index_elements=[
+                    schema.postings.c.book_id,
+                    schema.postings.c.posting_id,
+                ]
+            )
+            .returning(schema.postings.c.posting_id)
+        )
+        try:
+            claimed = (await self._connection.execute(claim)).scalar_one_or_none()
+        except IntegrityError as error:
+            if (
+                kind == "reversal"
+                and getattr(error.orig, "sqlstate", None) == "23505"
+                and getattr(getattr(error.orig, "diag", None), "constraint_name", None)
+                == REVERSAL_INDEX
+            ):
+                # The PostgreSQL transaction is aborted. Do not query/recover it
+                # or return success. The caller must roll back its outer context.
+                raise PersistenceError(
+                    "already_reversed", "Original already has a full reversal."
+                ) from error
+            raise
         if claimed is not None:
             await self._connection.execute(
                 schema.lines.insert(),
@@ -255,8 +344,8 @@ class SqlAlchemyBookkeeper:
         stored = await self._read_posting(book, posting.posting_id)
         if (
             stored.posting != posting
-            or stored.kind != "standard"
-            or stored.related_posting_id is not None
+            or stored.kind != kind
+            or stored.related_posting_id != related
         ):
             raise PersistenceError(
                 "idempotency_conflict",

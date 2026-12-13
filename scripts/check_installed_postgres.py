@@ -3,6 +3,7 @@
 import asyncio
 import io
 import os
+import runpy
 import sys
 import tempfile
 from datetime import date
@@ -189,9 +190,27 @@ async def check() -> None:
                         )
                         == 1
                     )
+                    client_example = Path(
+                        distribution("contador").locate_file(
+                            "examples/linked_ledger.py"
+                        )
+                    ).resolve()
+                    assert client_example.is_relative_to(Path(sys.prefix).resolve())
+                    await runpy.run_path(str(client_example))["run_example"](connection)
+                try:
+                    async with engine.begin() as connection:
+                        await connection.run_sync(migrate, config, "base")
+                except RuntimeError as error:
+                    assert "provenance" in str(error)
+                else:
+                    raise AssertionError("Installed downgrade lost linked provenance")
             finally:
                 if migrated:
                     async with engine.begin() as connection:
+                        # Only the runner-owned disposable database is cleared.
+                        # Runtime APIs never mutate or delete financial history.
+                        await connection.execute(schema.lines.delete())
+                        await connection.execute(schema.postings.delete())
                         await connection.execute(
                             sa.text("DROP TABLE IF EXISTS installed_client_operations")
                         )
@@ -202,9 +221,7 @@ async def check() -> None:
                         assert names == {"alembic_version"}, names
     finally:
         await engine.dispose()
-    print(
-        "Installed postgres extra, application migration and atomic replay smoke passed"
-    )
+    print("Installed postgres migration, linked client example and replay smoke passed")
 
 
 if __name__ == "__main__":

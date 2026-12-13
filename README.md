@@ -292,8 +292,39 @@ posting identities raise `not_found`. Cursor traversal is complete for a fixed
 dataset. Concurrent/backdated inserts can affect subsequent reads under normal
 READ COMMITTED visibility.
 
-This phase supplies provenance storage and readers. Opening/adjustment/reversal
-command wrappers remain the next implementation phase.
+### Opening and linked corrections
+
+`post_opening(draft)` requires a nonblank source/cutover `reference` and a stable
+caller posting ID. Multiple explicit batches may use the same reference; replay
+identity is `(book_id, posting_id)`. Missing/blank references raise
+`BookkeepingError(code="invalid_posting")`.
+
+`post_adjustment(original_posting_id, draft)` writes arbitrary caller-selected
+balanced lines linked to an existing same-book posting. Multiple adjustments and
+links to prior corrections are allowed. `reverse(book_id, original_posting_id,
+*, posting_id, effective_date, description, reference=None)` writes the original
+normalized lines in their original order with debit/credit swapped. Exact Decimal
+reconstruction from integer minor units is independent of ambient precision.
+Both commands preserve the original and use new IDs, dates and reasons chosen by
+the caller. Unknown, foreign or self-linked originals raise `invalid_link`
+before mutation.
+
+All commands share `post` validation, persisted definitions and native identity
+claim. Replay compares financial content plus kind and original link; changed
+content/provenance raises `idempotency_conflict`. Retrying the same reversal ID
+replays successfully. The partial unique index allows only one full reversal per
+original, including concurrent distinct IDs. Its known collision raises
+`PersistenceError(code="already_reversed")`; PostgreSQL leaves the transaction
+aborted, so the caller must let the error escape and roll back the whole outer
+transaction. Unrelated database errors and cancellation propagate unchanged.
+The adapter never commits, rolls back, starts savepoints or retries.
+
+The packaged [`examples/linked_ledger.py`](examples/linked_ledger.py) accepts an
+already active caller connection after explicit v1/v2 migration. It opens 100,
+receives 40, reads 140, reverses 40 on a later date and reads 100, retaining the
+original and proving date-cutoff/page/replay behavior. It owns neither schema nor
+connectivity nor settlement. Real clients persist operation IDs for retries;
+account selection and authorization remain application policy.
 
 ### Application-owned migration history
 
@@ -353,8 +384,8 @@ for the supported bookkeeping contract. Existing regressions remain applicable
 to their retained behavior. Importing legacy modules preserves caller decimal
 context. New clients should use `contador.bookkeeping`.
 
-Ledger/as-of queries, opening balances and correction services belong to later
-tasks. Neighborhood fees, allocations and bank matching remain client policy.
+Neighborhood fees, allocations, period handling and bank matching remain client
+policy. Supported ledger/opening/correction methods do not implement those rules.
 
 ## Future client consumption
 
