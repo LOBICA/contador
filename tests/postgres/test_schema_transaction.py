@@ -162,7 +162,7 @@ async def test_schema_constraints_and_single_client_history(
         }
         assert (
             await connection.scalar(sa.text("SELECT version_num FROM alembic_version"))
-            == "client_contador_v1"
+            == "client_contador_v2"
         )
         columns = await connection.run_sync(
             lambda sync: sa.inspect(sync).get_columns("contador_lines")

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add explicit additive schema-v2 provenance, unknown legacy recording times,
+  guarded downgrade and indexes without changing frozen v1.
+- Add immutable stored-posting/balance/ledger DTOs and scoped inclusive
+  effective-date queries with bounded filter-bound keyset pagination.
 - Remove the committed library lockfile and ignore locally generated resolutions.
   Fresh pure and PostgreSQL installs resolve declared constraints, while wheel
   checks prepare a local resolution before export. Consumer locks stay unchanged.
