@@ -18,9 +18,17 @@ no persistence-specific integer-size cap. `BookkeepingError` provides stable
 machine-readable validation codes. The module depends only on the Python
 standard library, independent of Pydantic, database or client frameworks.
 
-Complete same-book/account journal validation and detached debit-positive,
-credit-negative account deltas remain the next implementation phase. Current
-DTO construction has no account effects and makes no durable posting guarantee.
+`validate_posting` validates every supplied account definition against one book,
+matches line account identities, normalizes amounts and checks equal nonzero
+debit/credit totals. It returns frozen `ValidatedPosting` and `ValidatedLine`
+values with preserved caller metadata and submitted line order. Repeated account
+lines are legal. All totals use integer arithmetic.
+
+`account_deltas` returns a fresh debit-positive, credit-negative dictionary,
+aggregating repeated accounts and retaining zero net deltas. These values describe
+one journal's instructions. No account, mapping or draft is mutated. Constructors
+validate intrinsic DTO invariants, while `validate_posting` establishes external
+account membership. There is no transaction registry or duplicate-effect guard.
 
 ## Retained prototype boundary
 
@@ -39,11 +47,18 @@ transactions. Contador's later persistence/ledger tasks will define durable
 posting, idempotency, queries, opening and correction services. The current
 module holds no stored balances, transaction registry or database schema.
 
-Focused tests cover frozen DTOs, intrinsic validation, exact conversion and
-hostile decimal contexts, including fresh-process legacy imports. Existing
-prototype regressions remain green. Poetry preserves the existing package
-layout and public dependency lock. No infrastructure or secret configuration is
-required for this pure phase.
+Focused tests cover frozen DTOs, complete validation, stable error codes, exact
+conversion, detached deltas and unchanged input snapshots under hostile decimal
+contexts, including fresh-process legacy imports. Existing prototype regressions
+remain green. Poetry preserves the existing package layout and public lock.
+
+`scripts/smoke_wheel.py` builds and installs a non-editable wheel in a fresh
+temporary virtual environment using hash-checked locked public dependencies.
+`scripts/check_installed_bookkeeping.py` proves all supported exports originate
+from that installation and exercises the exact-money example outside the source
+tree. It blocks framework/database/client imports from the pure module. The
+installation check needs public package-index access. No infrastructure or
+secret configuration is required for the library.
 
 Future clients select an existing explicit release tag from the GitHub
 repository after required bookkeeping work merges and is released. Release
