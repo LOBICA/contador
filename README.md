@@ -243,18 +243,101 @@ WHERE book_id = :book_id
 GROUP BY account_id;
 ```
 
-This is debit-positive aggregation. Normal-side balances, as-of ledger APIs,
-opening and correction services belong to later ledger work.
+This is debit-positive aggregation. The supported read APIs below apply explicit
+effective-date filters. Normal-side interpretation remains caller policy.
+
+### Scoped ledger reads
+
+After applying schema v2, the same caller transaction can use these methods.
+
+```python
+stored = await bookkeeper.get_posting(book.book_id, draft.posting_id)
+balance = await bookkeeper.balance(book.book_id, bank.account_id, as_of=date(2026, 1, 31))
+page = await bookkeeper.ledger(
+    book.book_id, account_id=bank.account_id,
+    from_date=date(2026, 1, 1), through_date=date(2026, 1, 31), limit=2,
+)
+if page.next_cursor is not None:
+    next_page = await bookkeeper.ledger(
+        book.book_id, account_id=bank.account_id,
+        from_date=date(2026, 1, 1), through_date=date(2026, 1, 31),
+        limit=2, cursor=page.next_cursor,
+    )
+```
+
+`StoredPosting` contains `posting: ValidatedPosting`, `kind`,
+`related_posting_id` and `recorded_at`. Kinds are `standard`, `opening`,
+`adjustment` and `reversal`. `recorded_at` is an aware timestamp or `None` for
+unknown legacy recording time. `AccountBalance` contains book/account IDs,
+currency/exponent, unsigned debit and credit integer totals, their debit-minus-
+credit `balance_minor`, and the requested `as_of`.
+
+Balance `as_of` is an inclusive financial effective DATE cutoff. `None` includes
+all currently visible postings. Ledger date bounds are inclusive too. Recorded
+time is traceability metadata and never a financial cutoff. A later backdated
+posting can change an earlier as-of balance. Reads follow the caller's transaction
+visibility, with no cross-request snapshot or historical-known-time reconstruction.
+
+`LedgerPage.items` is an immutable tuple of `LedgerEntry` rows exposing book,
+posting and account IDs, line number, effective date, side, integer amount/signed
+delta, description/reference and provenance metadata. Entries sort ascending by
+`(effective_date, posting_id, line_no)`. The database fetches at most `limit + 1`
+rows, with `limit` restricted to 1 through 200. There is no running balance cache.
+
+`LedgerCursor` stores the last effective-date/posting/line tuple and binds it to
+the original book/account/date filters. Reuse those filters on the next page.
+Invalid types, reversed dates, limits, cursor positions or mismatched filters
+raise `PersistenceError(code="invalid_query")`. Unknown scoped book/account/
+posting identities raise `not_found`. Cursor traversal is complete for a fixed
+dataset. Concurrent/backdated inserts can affect subsequent reads under normal
+READ COMMITTED visibility.
+
+### Opening and linked corrections
+
+`post_opening(draft)` requires a nonblank source/cutover `reference` and a stable
+caller posting ID. Multiple explicit batches may use the same reference; replay
+identity is `(book_id, posting_id)`. Missing/blank references raise
+`BookkeepingError(code="invalid_posting")`.
+
+`post_adjustment(original_posting_id, draft)` writes arbitrary caller-selected
+balanced lines linked to an existing same-book posting. Multiple adjustments and
+links to prior corrections are allowed. `reverse(book_id, original_posting_id,
+*, posting_id, effective_date, description, reference=None)` writes the original
+normalized lines in their original order with debit/credit swapped. Exact Decimal
+reconstruction from integer minor units is independent of ambient precision.
+Both commands preserve the original and use new IDs, dates and reasons chosen by
+the caller. Unknown, foreign or self-linked originals raise `invalid_link`
+before mutation.
+
+All commands share `post` validation, persisted definitions and native identity
+claim. Replay compares financial content plus kind and original link; changed
+content/provenance raises `idempotency_conflict`. Retrying the same reversal ID
+replays successfully. The partial unique index allows only one full reversal per
+original, including concurrent distinct IDs. Its known collision raises
+`PersistenceError(code="already_reversed")`; PostgreSQL leaves the transaction
+aborted, so the caller must let the error escape and roll back the whole outer
+transaction. Unrelated database errors and cancellation propagate unchanged.
+The adapter never commits, rolls back, starts savepoints or retries.
+
+The packaged [`examples/linked_ledger.py`](examples/linked_ledger.py) accepts an
+already active caller connection after explicit v1/v2 migration. It opens 100,
+receives 40, reads 140, reverses 40 on a later date and reads 100, retaining the
+original and proving date-cutoff/page/replay behavior. It owns neither schema nor
+connectivity nor settlement. Real clients persist operation IDs for retries;
+account selection and authorization remain application policy.
 
 ### Application-owned migration history
 
-Add an application revision that imports and calls
+Keep the application revision that imports and calls
 `contador.persistence.migrations.v1.upgrade()`. Use the packaged
 [`examples/contador_schema_v1.py`](examples/contador_schema_v1.py) as the minimal
 revision example, setting its parent to your application's actual previous
 revision. Run it through your existing Alembic environment and transaction.
 `v1.downgrade()` is the explicit counterpart for disposable tests or an
-application-controlled rollback of schema ownership.
+application-controlled rollback of schema ownership. Follow it with a revision
+calling `contador.persistence.migrations.v2.upgrade()`, using
+[`examples/contador_schema_v2.py`](examples/contador_schema_v2.py) with your actual
+application revision IDs/order. The current adapter/read API requires v2.
 
 The frozen v1 helper creates only `contador_books`, `contador_accounts`,
 `contador_postings` and `contador_lines`. Your application owns the sole Alembic
@@ -269,6 +352,19 @@ header totals and positive line amounts use `NUMERIC(38,0)`, with side, exponent
 order and equal-positive-total checks. Metadata is exposed by
 `contador.persistence.schema` for callers inspecting the owned tables. Historical
 v1 definitions remain fixed when later schemas evolve.
+
+The additive v2 helper leaves v1 unchanged and adds posting kind/link metadata,
+a same-book original-posting FK, provenance checks, a partial unique full-reversal
+index, and indexes for effective-date paging and account lookup. Existing rows
+become `standard` with no link. It adds nullable `recorded_at` without a default,
+then installs `clock_timestamp()` as the new-row default. Legacy timestamps stay
+unknown.
+
+`v2.downgrade()` is an explicit online operation. It takes the migration's DDL
+lock before checking data and refuses to discard any opening/correction
+provenance. Offline downgrade is rejected because that data guard cannot run.
+A deliberately allowed standard-only downgrade removes v2 metadata, including
+ordinary recording timestamps, while preserving financial rows and frozen v1.
 
 There is no mutable balance cache, authorization layer or ledger query service.
 The PR/main CI workflow starts without a committed library lock. Its separate
@@ -288,8 +384,8 @@ for the supported bookkeeping contract. Existing regressions remain applicable
 to their retained behavior. Importing legacy modules preserves caller decimal
 context. New clients should use `contador.bookkeeping`.
 
-Ledger/as-of queries, opening balances and correction services belong to later
-tasks. Neighborhood fees, allocations and bank matching remain client policy.
+Neighborhood fees, allocations, period handling and bank matching remain client
+policy. Supported ledger/opening/correction methods do not implement those rules.
 
 ## Future client consumption
 

@@ -3,7 +3,8 @@
 Contador is a Python 3.12 bookkeeping library packaged with Poetry. The supported
 boundary starts with the pure `contador.bookkeeping` module, which owns no client
 workflow, external resource or persistent state. An optional PostgreSQL adapter
-adds explicit schema ownership and caller-transaction registration/posting.
+adds explicit schema ownership, caller-transaction registration/posting and
+bounded financial-date reads.
 
 ## Pure input and money boundary
 
@@ -77,22 +78,52 @@ explicit upgrade/downgrade helpers. They run only in the embedding application's
 active Alembic context, affecting contador tables while that application owns
 revision order, its single version table and migration transaction. The packaged
 embedding revision example demonstrates that boundary. `persistence.schema`
-exposes the current table metadata without startup DDL.
+exposes the current table metadata without startup DDL. It copies v1 definitions
+before adding current v2 metadata, preserving the frozen v1 objects/source.
+
+`persistence.migrations.v2` adds kind/link metadata, a same-book original-posting
+FK and checks, full-reversal uniqueness, and indexes supporting book/effective-
+date paging and book/account lookup. A nullable recording timestamp is added
+without backfill before its insertion-time default is installed. Legacy times
+remain unknown. An explicit online downgrade holds a DDL lock while checking and
+refuses loss of opening/correction provenance. Standard-only downgrade can remove
+recording metadata. No migration runs on import or serving.
 
 Books own currency/exponent definitions. Accounts use composite book/account
 identity. Posting headers use composite book/posting identity and equal positive
 `NUMERIC(38,0)` totals. Ordered lines use composite book/posting/line identity,
 same-book account/posting foreign keys, valid sides and positive integer storage.
-Current balances derive from exact committed database line sums with positive
-debits and negative credits. There is no mutable balance cache or ledger query
-service. SQLAlchemy metadata is an internal storage boundary for later ledger
-clients; opening, as-of queries and corrections remain subsequent work.
+Current balances derive from exact database line sums with positive debits and
+negative credits. `balance` applies an optional inclusive effective-date cutoff.
+`get_posting` returns validated instructions with stored kind/link/recording
+metadata. `ledger` joins scoped headers/lines, applies inclusive date/account
+filters and a tuple keyset, orders by effective date/posting UUID/line number and
+fetches only limit+1 rows, with limit 1 through 200. Frozen DTOs in
+`persistence.ledger` preserve results and bind cursors to their original filters.
+Invalid queries/cursors raise `invalid_query`; unknown scoped identities raise
+`not_found`. No mutable balance cache or cross-request snapshot is introduced.
+
+Effective dates govern financial queries. Recording timestamps describe insertion
+only, so later backdated entries can change earlier as-of answers.
+
+Opening, adjustment and full-reversal methods delegate to the same validated
+private claim/write path as ordinary posting, adding kind and original-link to
+canonical replay equality without changing pure DTO/result signatures. Openings
+require an explicit source reference; multiple batches are allowed. Adjustments
+accept caller-chosen balanced lines, while reversal reconstructs exact Decimal
+amounts from normalized integer lines and swaps sides without changing order.
+All originals remain immutable and links stay in the same book. Self/missing/
+foreign links fail before writes. The partial unique reversal index resolves
+concurrent distinct reversal IDs; only its exact named uniqueness error maps to
+`already_reversed`, leaving PostgreSQL aborted for caller outer rollback. Same-ID
+retries replay. Other database errors/cancellation propagate unchanged.
 
 ## Ownership and delivery
 
 Clients own their financial policy, identifiers and persistence transactions.
 Successful posting writes remain uncommitted until the caller settles the shared
-transaction. Subsequent ledger tasks supply queries, opening and correction services. The library has no
+transaction. The current read API supplies scoped balances and ledger pages.
+Opening and correction commands create new linked postings. The library has no
 stored balance cache or business authorization.
 
 Focused tests cover frozen DTOs, complete validation, stable error codes, exact
@@ -129,8 +160,19 @@ all task/subprocess/database waits. No production service is used.
 The same explicit runner invokes `scripts/smoke_wheel.py --postgres`, installing
 hash-checked optional dependencies and a non-editable wheel in a fresh environment.
 `scripts/check_installed_postgres.py` verifies installed origins and the packaged
-application revision, runs offline helper SQL and real explicit app-owned
-upgrade/post/replay/downgrade against the owned test database. The GitHub PR/main
+application revisions, runs offline v1 helper SQL and real populated
+v1-to-v2 upgrade/post/replay/read/downgrade against the owned test database. This
+proves unknown legacy timestamps and new insertion metadata from installed code.
+The installed `examples/linked_ledger.py` receives the caller connection and
+exercises opening 100, receipt 40, balance 140, later reversal 40 and balance 100,
+including original immutability, same-ID replay and bounded pages. Installed
+smoke also proves guarded provenance downgrade refusal before explicit cleanup
+of its owned disposable test rows. Runtime code exposes no delete operation.
+Real independent-connection reversal tests cover same-ID replay, distinct-ID
+uniqueness, winner rollback and aborted-transaction handling. Ledger tests cover
+tied-date paging, filter-bound cursors, large exact totals,
+the maximum bounded page, migration provenance checks and guarded downgrade.
+The GitHub PR/main
 workflow runs separate pure and PostgreSQL16 validation jobs with pinned tooling,
 starting from declared constraints without a committed library lock. This delivery
 policy does not change runtime adapter/schema ownership or consumer tag/lock

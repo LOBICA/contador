@@ -10,6 +10,9 @@ _PersistenceCode = Literal[
     "definition_conflict",
     "idempotency_conflict",
     "storage_limit",
+    "invalid_query",
+    "invalid_link",
+    "already_reversed",
 ]
 
 

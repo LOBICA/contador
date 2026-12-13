@@ -23,6 +23,9 @@ def client_migration(tmp_path):
     )
     example = Path(__file__).resolve().parents[2] / "examples/contador_schema_v1.py"
     (root / "versions/client_v1.py").write_text(example.read_text())
+    (root / "versions/client_v2.py").write_text(
+        example.with_name("contador_schema_v2.py").read_text()
+    )
     config = Config()
     config.set_main_option("script_location", str(root))
     return config
@@ -60,6 +63,10 @@ async def postgres_engine(client_migration):
         yield engine
     finally:
         async with engine.begin() as connection:
+            # Remove only owned disposable test records before the guarded
+            # downgrade. Production exposes no financial edit/delete API.
+            await connection.execute(sa.text("DELETE FROM contador_lines"))
+            await connection.execute(sa.text("DELETE FROM contador_postings"))
             await connection.run_sync(migrate, client_migration, "down")
             assert await connection.scalar(
                 sa.text("SELECT to_regclass('client_operations')")

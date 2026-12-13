@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add referenced openings, linked balanced adjustments and exact full reversals
+  through the shared caller-transaction path, with provenance-aware replay.
+- Enforce one full reversal under real concurrent callers, preserving originals
+  and requiring outer rollback after known reversal uniqueness failures.
+- Package and validate the installed opening 100/receipt 40/reversal 40 client
+  example, including guarded migration rollback and effective-date/page reads.
+
+- Add explicit additive schema-v2 provenance, unknown legacy recording times,
+  guarded downgrade and indexes without changing frozen v1.
+- Add immutable stored-posting/balance/ledger DTOs and scoped inclusive
+  effective-date queries with bounded filter-bound keyset pagination.
 - Remove the committed library lockfile and ignore locally generated resolutions.
   Fresh pure and PostgreSQL installs resolve declared constraints, while wheel
   checks prepare a local resolution before export. Consumer locks stay unchanged.
