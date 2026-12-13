@@ -13,7 +13,10 @@ def main() -> None:
     """Install locked public runtime dependencies and exercise the installed core."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--poetry", default="poetry")
+    parser.add_argument("--postgres", action="store_true")
     args = parser.parse_args()
+    if args.postgres and not os.environ.get("CONTADOR_TEST_DATABASE_URL"):
+        parser.error("Run the postgres smoke through make test-postgres")
     project = Path(__file__).resolve().parents[1]
     metadata = tomllib.loads((project / "pyproject.toml").read_text())["tool"]["poetry"]
     wheel = project / "dist" / f"contador-{metadata['version']}-py3-none-any.whl"
@@ -26,17 +29,20 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="contador-wheel-") as directory:
         root = Path(directory)
         requirements = root / "runtime.txt"
+        export = [
+            args.poetry,
+            "export",
+            "--only",
+            "main",
+            "--format",
+            "requirements.txt",
+            "--output",
+            str(requirements),
+        ]
+        if args.postgres:
+            export.extend(["--extras", "postgres"])
         subprocess.run(
-            [
-                args.poetry,
-                "export",
-                "--only",
-                "main",
-                "--format",
-                "requirements.txt",
-                "--output",
-                str(requirements),
-            ],
+            export,
             cwd=project,
             check=True,
             timeout=30,
@@ -63,7 +69,14 @@ def main() -> None:
             timeout=120,
         )
         subprocess.run(
-            [str(python), "-m", "pip", "install", "--no-deps", str(wheel)],
+            [
+                str(python),
+                "-m",
+                "pip",
+                "install",
+                "--no-deps",
+                f"{wheel}[postgres]" if args.postgres else str(wheel),
+            ],
             check=True,
             timeout=30,
         )
@@ -81,6 +94,18 @@ def main() -> None:
             check=True,
             timeout=15,
         )
+        if args.postgres:
+            subprocess.run(
+                [
+                    str(python),
+                    "-I",
+                    str(project / "scripts/check_installed_postgres.py"),
+                ],
+                cwd=root,
+                env=environment,
+                check=True,
+                timeout=30,
+            )
 
 
 if __name__ == "__main__":

@@ -128,7 +128,7 @@ context. It requires public package-index access. Every subprocess is bounded,
 and the temporary environment is removed after use. Use `--poetry /path/to/poetry`
 when the selected tool is outside PATH.
 
-## Optional PostgreSQL registration and schema
+## Optional PostgreSQL persistence
 
 Install the public `postgres` extra for SQLAlchemy 2.0, Psycopg 3 and Alembic.
 The pure core imports independently of these optional libraries.
@@ -140,14 +140,17 @@ make test-postgres
 
 `make test-postgres` explicitly creates an owned disposable PostgreSQL 16 Docker
 container bound to a random loopback port, runs the integration tests with
-synthetic data, and removes that container. Docker must be available. Default
+synthetic data, then builds/installs the postgres-extra wheel in a fresh environment
+and tests its packaged migration and posting against the same database. It removes
+the owned container and temporary environments afterward. Docker must be available. Default
 `make test` runs the service-free tests. No production database or credentials
 are used by the disposable runner.
 
 `contador.persistence.sqlalchemy.SqlAlchemyBookkeeper(connection)` accepts an
-existing SQLAlchemy `AsyncConnection`. Construction performs no I/O. The current
-adapter exposes `await register_book(book) -> Book` and
-`await register_account(account) -> Account`. Definitions are immutable. Matching
+existing SQLAlchemy `AsyncConnection`. Construction performs no I/O. The adapter
+exposes `await register_book(book) -> Book`,
+`await register_account(account) -> Account` and
+`await post(draft: PostingDraft) -> PostingResult`. Definitions are immutable. Matching
 registration returns the stored definition, and conflicting reuse raises
 `PersistenceError` with code `definition_conflict`. Account identity is scoped by
 book, so two books can reuse the same account UUID. A missing book raises
@@ -176,11 +179,67 @@ async with AsyncSession(engine) as session:
         bookkeeper = SqlAlchemyBookkeeper(await session.connection())
         await bookkeeper.register_book(book)
         await bookkeeper.register_account(bank)
+        await bookkeeper.register_account(income)
+        result = await bookkeeper.post(draft)
 ```
 
 An existing connection from `async with engine.begin() as connection` works
 directly. The same physical transaction owns both application and library rows.
-Successful registration writes remain subject to the caller's commit or rollback.
+Successful registration and posting writes remain subject to caller commit or rollback.
+
+### Atomic posting and canonical replay
+
+`PostingResult`, imported from `contador.persistence.sqlalchemy`, is frozen and
+contains `posting: ValidatedPosting` and `replayed: bool`. `post` loads registered
+book/account definitions scoped by book ID and calls the supported pure validator.
+It accepts a draft, so asserted normalized DTOs cannot supply trusted currency,
+precision or account membership. Invalid input is rejected before journal writes.
+
+Identity is `(book_id, posting_id)`. The first caller claims the header with
+PostgreSQL `INSERT ON CONFLICT DO NOTHING RETURNING`, then writes all ordered lines
+in the same physical caller transaction. A competing caller waits for the unique
+claim's transaction. After a committed winner, the loser uses subsequent scoped
+READ COMMITTED SELECT statements to load complete stored content. Identical
+canonical content returns `replayed=True`. A rolled-back winner leaves the
+contender free to create the journal with `replayed=False`.
+
+Canonical content includes effective date, exact description/reference and the
+ordered `(account_id, side, amount_minor)` lines. Decimal trailing-zero spelling
+normalizes to identical minor units. Line order remains significant. Changed
+content raises `idempotency_conflict` without overwriting the existing journal.
+Book/account/posting UUIDs can be reused independently in another book scope.
+
+The adapter rejects per-line or posting totals above `10**38 - 1` minor units with
+`storage_limit` before INSERT. It performs no rounding or truncation. The pure
+core retains its unrestricted integer contract. Stored journals/lines have no
+edit/delete API. Application operation identity and authorization belong to the
+embedding caller.
+
+| Persistence code | Meaning |
+| --- | --- |
+| `invalid_transaction` | Missing live PostgreSQL READ COMMITTED transaction, or autocommit |
+| `not_found` | Selected book is unregistered |
+| `definition_conflict` | Reused book/account identity has different immutable fields |
+| `idempotency_conflict` | Reused book/posting identity has different canonical content |
+| `storage_limit` | A normalized line or total exceeds 38 integer digits |
+
+`PersistenceError` extends `BookkeepingError`. Unexpected database exceptions and
+cancellation propagate unchanged to the caller's rollback. Successful replay
+leaves the caller transaction usable for additional application work.
+
+Balances derive from exact database line sums. A caller can inspect committed
+effects using its scoped database connection.
+
+```sql
+SELECT account_id,
+       SUM(CASE side WHEN 'debit' THEN amount_minor ELSE -amount_minor END)
+FROM contador_lines
+WHERE book_id = :book_id
+GROUP BY account_id;
+```
+
+This is debit-positive aggregation. Normal-side balances, as-of ledger APIs,
+opening and correction services belong to later ledger work.
 
 ### Application-owned migration history
 
@@ -196,7 +255,7 @@ The frozen v1 helper creates only `contador_books`, `contador_accounts`,
 `contador_postings` and `contador_lines`. Your application owns the sole Alembic
 history/version table and revision ordering. The helper creates no database or
 second migration history and is never called on import or adapter construction.
-Apply the revision to an existing PostgreSQL database before using registration.
+Apply the revision to an existing PostgreSQL database before using the adapter.
 The caller supplies database connectivity and schema/runtime permissions through
 its own configuration. Contador defines no connection URL setting or deployment.
 
@@ -206,9 +265,13 @@ order and equal-positive-total checks. Metadata is exposed by
 `contador.persistence.schema` for callers inspecting the owned tables. Historical
 v1 definitions remain fixed when later schemas evolve.
 
-Journal posting/replay, pre-write monetary storage-limit checks and concurrency
-proof are the next persistence phase. There is currently no mutable balance cache,
-authorization layer or ledger query service.
+There is no mutable balance cache, authorization layer or ledger query service.
+The PR/main CI workflow has separate pure and PostgreSQL16 jobs using pinned
+Poetry/export tooling. `make validate` runs formatting/lint, service-free tests
+and pure-wheel installation. `make test-postgres` additionally proves native
+uniqueness waiting with independent connections, winner rollback, canonical
+conflicts, and rollback after header/partial-line failure or cancellation. It also
+tests the installed optional extra through an application-owned migration history.
 
 ## Legacy compatibility
 
@@ -220,15 +283,14 @@ to their retained behavior. Importing legacy modules preserves caller decimal
 context. New clients should use `contador.bookkeeping`.
 
 Ledger/as-of queries, opening balances and correction services belong to later
-tasks. Neighborhood
-fees, allocations and bank matching remain client policy.
+tasks. Neighborhood fees, allocations and bank matching remain client policy.
 
 ## Future client consumption
 
 Clients consume this installable library directly from
 <https://github.com/LOBICA/contador> using an explicit existing release tag after
 the required bookkeeping changes merge and are released. The tag and compatible
-dependency lock establish the selected version. No tag is selected or published
-by this pure-core task. Floating branches, editable sibling checkouts and copied
+dependency lock establish the selected version. Release publication remains an
+explicit delivery step after the required work merges. Floating branches, editable sibling checkouts and copied
 source are outside that consumption contract. Registry publication is optional
 and is not a prerequisite for direct GitHub-tag consumption.

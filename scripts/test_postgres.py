@@ -1,5 +1,6 @@
 """Run bounded integration tests against an owned disposable PostgreSQL16 container."""
 
+import argparse
 import os
 import subprocess
 import sys
@@ -9,6 +10,9 @@ from uuid import uuid4
 
 def main() -> int:
     """Run tests in an owned loopback database and remove its container."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--poetry", default="poetry")
+    args, pytest_args = parser.parse_known_args()
     name = f"contador-test-{uuid4().hex}"
     try:
         subprocess.run(
@@ -74,13 +78,27 @@ def main() -> int:
                 "pytest",
                 "--postgres",
                 "tests/postgres",
-                *sys.argv[1:],
+                *pytest_args,
             ],
             env=environment,
             timeout=180,
             check=False,
         )
-        return result.returncode
+        if result.returncode:
+            return result.returncode
+        subprocess.run(
+            [
+                sys.executable,
+                "scripts/smoke_wheel.py",
+                "--postgres",
+                "--poetry",
+                args.poetry,
+            ],
+            env=environment,
+            timeout=300,
+            check=True,
+        )
+        return 0
     finally:
         owned = subprocess.run(
             ["docker", "container", "inspect", "--format", "{{.Id}}", name],
