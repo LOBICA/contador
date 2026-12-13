@@ -6,6 +6,17 @@ from contador.core import entities
 from contador.core.manager import AccountManager
 
 
+def pytest_addoption(parser):
+    parser.addoption(
+        "--postgres", action="store_true", help="Run disposable PostgreSQL tests"
+    )
+
+
+def pytest_ignore_collect(collection_path, config):
+    if collection_path.name == "postgres" and not config.getoption("--postgres"):
+        return True
+
+
 @fixture
 def book() -> entities.Book:
     return entities.Book(name="Test Book", period="Testing")

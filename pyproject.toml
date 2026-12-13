@@ -5,10 +5,19 @@ description = ""
 authors = ["Andres Javier Lopez <code@andresjavierlopez.com>"]
 readme = "README.md"
 packages = [{include = "contador"}]
+include = [
+    {path = "examples/contador_schema_v1.py", format = ["wheel", "sdist"]},
+]
 
 [tool.poetry.dependencies]
 python = "^3.12"
 pydantic = "^2.10.6"
+sqlalchemy = {version = ">=2.0,<2.1", extras = ["asyncio"], optional = true}
+psycopg = {version = ">=3.2,<4", extras = ["binary"], optional = true}
+alembic = {version = ">=1.14,<2", optional = true}
+
+[tool.poetry.extras]
+postgres = ["sqlalchemy", "psycopg", "alembic"]
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^7.3.1"

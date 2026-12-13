@@ -101,8 +101,8 @@ membership. Use `validate_posting` to establish that consistency.
 
 Validated instructions remain pure values. Callers supply stable IDs. Revalidating
 the same draft returns equivalent instructions without registering a transaction
-or enforcing duplicate effects. Durable transaction/idempotency, ledger queries
-and corrections are delivered by subsequent tasks.
+or enforcing duplicate effects. Durable journal posting, ledger queries and
+corrections are outside the pure validation API.
 
 ## Local checks
 
@@ -128,6 +128,88 @@ context. It requires public package-index access. Every subprocess is bounded,
 and the temporary environment is removed after use. Use `--poetry /path/to/poetry`
 when the selected tool is outside PATH.
 
+## Optional PostgreSQL registration and schema
+
+Install the public `postgres` extra for SQLAlchemy 2.0, Psycopg 3 and Alembic.
+The pure core imports independently of these optional libraries.
+
+```sh
+make install-postgres
+make test-postgres
+```
+
+`make test-postgres` explicitly creates an owned disposable PostgreSQL 16 Docker
+container bound to a random loopback port, runs the integration tests with
+synthetic data, and removes that container. Docker must be available. Default
+`make test` runs the service-free tests. No production database or credentials
+are used by the disposable runner.
+
+`contador.persistence.sqlalchemy.SqlAlchemyBookkeeper(connection)` accepts an
+existing SQLAlchemy `AsyncConnection`. Construction performs no I/O. The current
+adapter exposes `await register_book(book) -> Book` and
+`await register_account(account) -> Account`. Definitions are immutable. Matching
+registration returns the stored definition, and conflicting reuse raises
+`PersistenceError` with code `definition_conflict`. Account identity is scoped by
+book, so two books can reuse the same account UUID. A missing book raises
+`not_found`. Core input errors retain their `BookkeepingError` codes.
+
+Every method requires an active caller-owned PostgreSQL READ COMMITTED
+transaction. Closed, invalidated, absent, unsupported-isolation and autocommit
+connections raise `invalid_transaction` before writes. The adapter inspects the
+existing driver connection when verifying autocommit. It acquires no alternative
+connection and performs no commit, rollback, savepoint, retry or ORM flush.
+Database errors and cancellation propagate unchanged. Let any error escape the
+encompassing caller transaction so all application and bookkeeping work rolls
+back. Catching an error and committing partial work is unsupported.
+
+Given your existing async engine and an application-owned ORM row, the session
+handoff is explicit.
+
+```python
+from sqlalchemy.ext.asyncio import AsyncSession
+from contador.persistence.sqlalchemy import SqlAlchemyBookkeeper
+
+async with AsyncSession(engine) as session:
+    async with session.begin():
+        session.add(application_row)
+        await session.flush()  # The caller flushes its own pending ORM state.
+        bookkeeper = SqlAlchemyBookkeeper(await session.connection())
+        await bookkeeper.register_book(book)
+        await bookkeeper.register_account(bank)
+```
+
+An existing connection from `async with engine.begin() as connection` works
+directly. The same physical transaction owns both application and library rows.
+Successful registration writes remain subject to the caller's commit or rollback.
+
+### Application-owned migration history
+
+Add an application revision that imports and calls
+`contador.persistence.migrations.v1.upgrade()`. Use the packaged
+[`examples/contador_schema_v1.py`](examples/contador_schema_v1.py) as the minimal
+revision example, setting its parent to your application's actual previous
+revision. Run it through your existing Alembic environment and transaction.
+`v1.downgrade()` is the explicit counterpart for disposable tests or an
+application-controlled rollback of schema ownership.
+
+The frozen v1 helper creates only `contador_books`, `contador_accounts`,
+`contador_postings` and `contador_lines`. Your application owns the sole Alembic
+history/version table and revision ordering. The helper creates no database or
+second migration history and is never called on import or adapter construction.
+Apply the revision to an existing PostgreSQL database before using registration.
+The caller supplies database connectivity and schema/runtime permissions through
+its own configuration. Contador defines no connection URL setting or deployment.
+
+Composite keys and foreign keys enforce book/account/posting scope. Journal
+header totals and positive line amounts use `NUMERIC(38,0)`, with side, exponent,
+order and equal-positive-total checks. Metadata is exposed by
+`contador.persistence.schema` for callers inspecting the owned tables. Historical
+v1 definitions remain fixed when later schemas evolve.
+
+Journal posting/replay, pre-write monetary storage-limit checks and concurrency
+proof are the next persistence phase. There is currently no mutable balance cache,
+authorization layer or ledger query service.
+
 ## Legacy compatibility
 
 `contador.core.entities`, `contador.core.accounting` and
@@ -137,8 +219,8 @@ for the supported bookkeeping contract. Existing regressions remain applicable
 to their retained behavior. Importing legacy modules preserves caller decimal
 context. New clients should use `contador.bookkeeping`.
 
-Durable caller transactions, duplicate-posting enforcement, ledger/as-of queries,
-opening balances and correction services belong to later tasks. Neighborhood
+Ledger/as-of queries, opening balances and correction services belong to later
+tasks. Neighborhood
 fees, allocations and bank matching remain client policy.
 
 ## Future client consumption

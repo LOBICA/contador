@@ -1,8 +1,9 @@
 # Contador architecture
 
 Contador is a Python 3.12 bookkeeping library packaged with Poetry. The supported
-boundary is the pure `contador.bookkeeping` module. It owns no client workflow,
-external resource or persistent state.
+boundary starts with the pure `contador.bookkeeping` module, which owns no client
+workflow, external resource or persistent state. An optional PostgreSQL adapter
+adds explicit schema ownership and caller-transaction registration.
 
 ## Pure input and money boundary
 
@@ -40,12 +41,43 @@ Their import-time decimal precision mutation has been removed, and default zero
 constants use exact strings to preserve caller traps and flags during import.
 No legacy business feature rewrite or compatibility adapter is introduced.
 
+## Optional PostgreSQL persistence
+
+The `postgres` extra supplies SQLAlchemy 2.0, Psycopg 3 and Alembic. Importing the
+pure core does not import these libraries. `persistence.sqlalchemy` accepts an
+existing AsyncConnection and exposes immutable book/account registration.
+Construction performs no external I/O. Registration uses native PostgreSQL
+conflict handling followed by a scoped fresh read for matching definitions or a
+typed `definition_conflict`. Unknown parent books yield `not_found`.
+
+The caller owns the live READ COMMITTED transaction, physical connection and
+commit/rollback. Guards reject absent/closed/invalidated connections, other
+isolation levels and driver autocommit before writes. Existing driver state is
+inspected without acquiring a second connection. AsyncSession callers explicitly
+flush their application state and pass `await session.connection()`. The adapter
+never creates an engine/session, flushes ORM state, opens savepoints, settles or
+retries caller work. Errors and cancellation escape to caller rollback.
+
+`persistence.migrations.v1` freezes the four prefixed schema definitions and
+explicit upgrade/downgrade helpers. They run only in the embedding application's
+active Alembic context, affecting contador tables while that application owns
+revision order, its single version table and migration transaction. The packaged
+embedding revision example demonstrates that boundary. `persistence.schema`
+exposes the current table metadata without startup DDL.
+
+Books own currency/exponent definitions. Accounts use composite book/account
+identity. Posting headers use composite book/posting identity and equal positive
+`NUMERIC(38,0)` totals. Ordered lines use composite book/posting/line identity,
+same-book account/posting foreign keys, valid sides and positive integer storage.
+The journal tables are established for the next posting/replay phase. No journal
+write API, balance cache or ledger query service is delivered in this phase.
+
 ## Ownership and delivery
 
-Clients own their financial policy, account identifiers and future persistence
-transactions. Contador's later persistence/ledger tasks will define durable
-posting, idempotency, queries, opening and correction services. The current
-module holds no stored balances, transaction registry or database schema.
+Clients own their financial policy, identifiers and persistence transactions.
+The next persistence phase supplies durable journal posting/replay. Subsequent
+ledger tasks supply queries, opening and correction services. The library has no
+stored balance cache or business authorization.
 
 Focused tests cover frozen DTOs, complete validation, stable error codes, exact
 conversion, detached deltas and unchanged input snapshots under hostile decimal
@@ -58,7 +90,17 @@ temporary virtual environment using hash-checked locked public dependencies.
 from that installation and exercises the exact-money example outside the source
 tree. It blocks framework/database/client imports from the pure module. The
 installation check needs public package-index access. No infrastructure or
-secret configuration is required for the library.
+secret configuration is required for the pure library. Optional registration
+requires an existing PostgreSQL database, explicit application migration and
+caller-managed credentials/permissions. No deployment manifests or connection
+configuration are owned by this package.
+
+`make test-postgres` owns a disposable loopback-bound PostgreSQL16 container and
+explicit test invocation. Integration tests run the packaged frozen helper
+through a real application Alembic revision, verify constraints and reopened
+definitions, and prove application-row plus registration commit/rollback using
+both AsyncConnection and AsyncSession. Tests validate the server major version
+and bound subprocess/database waits. No production service is used.
 
 Future clients select an existing explicit release tag from the GitHub
 repository after required bookkeeping work merges and is released. Release
