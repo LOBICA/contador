@@ -1,12 +1,16 @@
+"""Unsupported mutable prototype entities retained for existing internal callers.
+
+The supported pure input contract lives in contador.bookkeeping. Importing these
+legacy definitions must not change the caller's decimal context.
+"""
+
 from datetime import datetime
-from decimal import Decimal, getcontext
+from decimal import Decimal
 from typing import Annotated, Dict, Generic, Iterable, Optional, TypeVar
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 from pydantic_core import core_schema
-
-getcontext().prec = 4
 
 
 class Entity(BaseModel):
@@ -43,7 +47,7 @@ class Entry(Entity):
 
 class Account(Entity):
     name: str
-    initial_balance: Decimal = Decimal(0.0)
+    initial_balance: Decimal = Decimal("0")
     book: Optional["Book"] = None
     entries: Collection["Entry"]
 
@@ -101,7 +105,7 @@ class Document(Entity):
     number: str
     type_: str
     amount: Decimal
-    tax_amount: Decimal = Decimal(0.0)
+    tax_amount: Decimal = Decimal("0")
     payee: Optional[Payee] = None
     location: Optional[str] = None
     book: "Book"
