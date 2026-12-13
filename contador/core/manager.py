@@ -1,3 +1,9 @@
+"""Unsupported prototype business workflows, retained without new API guarantees.
+
+Default monetary constants use exact strings so import preserves caller context.
+The supported reusable bookkeeping boundary lives in contador.bookkeeping.
+"""
+
 from datetime import datetime
 from decimal import Decimal
 
@@ -94,7 +100,7 @@ class AccountManager:
         date: datetime.date,
         amount: Decimal,
         payee: Payee,
-        tax_retention: Decimal = Decimal(0.0),
+        tax_retention: Decimal = Decimal("0"),
     ) -> Transaction:
         transaction = Transaction(
             date=date,
@@ -117,7 +123,7 @@ class AccountManager:
         amount: Decimal,
         invoice_url: str,
         payee: Payee,
-        tax_amount: Decimal = Decimal(0.0),
+        tax_amount: Decimal = Decimal("0"),
     ) -> Document:
         invoice = Document(
             date=date,
