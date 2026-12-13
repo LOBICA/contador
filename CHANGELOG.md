@@ -2,12 +2,15 @@
 
 ## Unreleased
 
+- Remove the committed library lockfile and ignore locally generated resolutions.
+  Fresh pure and PostgreSQL installs resolve declared constraints, while wheel
+  checks prepare a local resolution before export. Consumer locks stay unchanged.
 - Add validated atomic journal posting with pre-write storage bounds, native
   PostgreSQL duplicate claims and complete canonical replay comparison.
 - Prove independent-connection replay/winner rollback and application+journal
   rollback after partial writes, database errors and cancellation.
 - Add real installed-postgres-extra migration/posting smoke and separate pure/
-  PostgreSQL16 CI jobs using the existing public dependency lock.
+  PostgreSQL16 CI jobs using declared public dependency constraints.
 - Add the optional PostgreSQL schema-v1 Alembic helper and explicit embedding
   revision example with scoped immutable tables and exact integer storage.
 - Add caller-owned READ COMMITTED book/account registration, definition replay

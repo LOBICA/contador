@@ -98,10 +98,14 @@ stored balance cache or business authorization.
 Focused tests cover frozen DTOs, complete validation, stable error codes, exact
 conversion, detached deltas and unchanged input snapshots under hostile decimal
 contexts, including fresh-process legacy imports. Existing prototype regressions
-remain green. Poetry preserves the existing package layout and public lock.
+remain green. Poetry preserves the existing package layout and resolves declared
+public dependency constraints into a generated local lock. The library does not
+commit that file, and consuming applications retain their own dependency locks.
 
 `scripts/smoke_wheel.py` builds and installs a non-editable wheel in a fresh
-temporary virtual environment using hash-checked locked public dependencies.
+temporary virtual environment using hash-checked public dependencies exported from
+the generated local resolution. The script creates or refreshes that local lock
+before export, including when invoked from a fresh checkout.
 `scripts/check_installed_bookkeeping.py` proves all supported exports originate
 from that installation and exercises the exact-money example outside the source
 tree. It blocks framework/database/client imports from the pure module. The
@@ -127,7 +131,10 @@ hash-checked optional dependencies and a non-editable wheel in a fresh environme
 `scripts/check_installed_postgres.py` verifies installed origins and the packaged
 application revision, runs offline helper SQL and real explicit app-owned
 upgrade/post/replay/downgrade against the owned test database. The GitHub PR/main
-workflow runs separate pure and PostgreSQL16 validation jobs with pinned tooling.
+workflow runs separate pure and PostgreSQL16 validation jobs with pinned tooling,
+starting from declared constraints without a committed library lock. This delivery
+policy does not change runtime adapter/schema ownership or consumer tag/lock
+provenance.
 
 Future clients select an existing explicit release tag from the GitHub
 repository after required bookkeeping work merges and is released. Release

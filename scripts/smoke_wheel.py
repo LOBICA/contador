@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def main() -> None:
-    """Install locked public runtime dependencies and exercise the installed core."""
+    """Resolve public runtime dependencies and exercise the installed library."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--poetry", default="poetry")
     parser.add_argument("--postgres", action="store_true")
@@ -20,6 +20,12 @@ def main() -> None:
     project = Path(__file__).resolve().parents[1]
     metadata = tomllib.loads((project / "pyproject.toml").read_text())["tool"]["poetry"]
     wheel = project / "dist" / f"contador-{metadata['version']}-py3-none-any.whl"
+    subprocess.run(
+        [args.poetry, "lock", "--no-update"],
+        cwd=project,
+        check=True,
+        timeout=120,
+    )
     subprocess.run(
         [args.poetry, "build", "--format", "wheel"],
         cwd=project,

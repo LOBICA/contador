@@ -3,11 +3,11 @@ POETRY ?= poetry
 .PHONY: install install-postgres format format-check lint test test-postgres smoke-wheel validate
 
 install:
-	$(POETRY) check --lock
+	$(POETRY) check
 	$(POETRY) install --sync
 
 install-postgres:
-	$(POETRY) check --lock
+	$(POETRY) check
 	$(POETRY) install --sync --extras postgres
 
 test:

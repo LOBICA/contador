@@ -106,7 +106,11 @@ corrections are outside the pure validation API.
 
 ## Local checks
 
-Use Python 3.12, Poetry 1.8.5 and poetry-plugin-export 1.8.0 with the committed lock.
+Use Python 3.12, Poetry 1.8.5 and poetry-plugin-export 1.8.0. This library declares
+compatible dependency constraints in `pyproject.toml` and does not commit a
+`poetry.lock`. Installation resolves those constraints and creates an ignored
+local lock for the development environment. Consuming applications maintain
+their own dependency locks.
 
 ```sh
 poetry install --sync
@@ -120,8 +124,9 @@ poetry run python scripts/smoke_wheel.py
 These checks need no database, Redis, Assistant or financial evidence.
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the delivered boundaries.
 
-The smoke script builds a wheel, creates a fresh temporary virtual environment,
-installs hash-checked public runtime dependencies exported from the lock, and
+The smoke script resolves or refreshes the ignored local lock before export,
+builds a wheel, creates a fresh temporary virtual environment, installs
+hash-checked public runtime dependencies from that local resolution, and
 installs the wheel without editable links. It imports and exercises all supported
 exports outside the source tree with isolated Python paths and hostile decimal
 context. It requires public package-index access. Every subprocess is bounded,
@@ -266,7 +271,8 @@ order and equal-positive-total checks. Metadata is exposed by
 v1 definitions remain fixed when later schemas evolve.
 
 There is no mutable balance cache, authorization layer or ledger query service.
-The PR/main CI workflow has separate pure and PostgreSQL16 jobs using pinned
+The PR/main CI workflow starts without a committed library lock. Its separate
+pure and PostgreSQL16 jobs resolve declared constraints using pinned
 Poetry/export tooling. `make validate` runs formatting/lint, service-free tests
 and pure-wheel installation. `make test-postgres` additionally proves native
 uniqueness waiting with independent connections, winner rollback, canonical
